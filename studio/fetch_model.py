@@ -2,7 +2,8 @@
 
 English comes first and by itself, the first time it is needed (about 480 MB). The others are only downloaded when
 someone asks for them, from Settings -> Speech models or when adding a video in that language. To add a language,
-add a row to MODELS: any NVIDIA NeMo transducer model exported for sherpa-onnx works the same way.
+add a row to MODELS: any model exported for sherpa-onnx works the same way, a transducer (English, Arabic) or a CTC
+model (Hindi).
 
 A model is unpacked next to where it will live and moved into place only when it is whole, so a download that was
 cut off can never leave half a model behind. When a model's fingerprint (SHA-256) is known, the downloaded file is
@@ -20,13 +21,16 @@ from . import config, safe
 _SHERPA = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/"
 
 # language -> (name shown on the pages, the model's folder name, where it is downloaded from, size in MB, credit,
-#              the archive's SHA-256 fingerprint, or "" when it is not checked)
-# The folder name must also be the one folder inside the downloaded .tar.bz2.
+#              the archive's SHA-256 fingerprint or "" when it is not checked, the model kind)
+# The kind is "transducer" (an encoder, a decoder and a joiner) or "ctc" (one model file); it says how the model is
+# loaded in transcribe.py. The folder name must also be the one folder inside the downloaded .tar.bz2.
 MODELS = {
     "en": ("English", config.ASR_MODEL_NAME, _SHERPA + config.ASR_MODEL_NAME + ".tar.bz2", 480,
-           "Parakeet TDT 0.6b v2 by NVIDIA (CC-BY-4.0)", ""),
+           "Parakeet TDT 0.6b v2 by NVIDIA (CC-BY-4.0)", "", "transducer"),
     "ar": ("Arabic", config.ASR_MODEL_AR, config.ASR_MODEL_AR_URL, 107,
-           "FastConformer Arabic by NVIDIA (CC-BY-4.0)", config.ASR_MODEL_AR_SHA256),
+           "FastConformer Arabic by NVIDIA (CC-BY-4.0)", config.ASR_MODEL_AR_SHA256, "transducer"),
+    "hi": ("Hindi", config.ASR_MODEL_HI, config.ASR_MODEL_HI_URL, 292,
+           "Omnilingual ASR 300M by Meta (Apache-2.0)", config.ASR_MODEL_HI_SHA256, "ctc"),
 }
 DEFAULT = "en"
 WAIT = 60   # seconds of silence from the connection before giving up, so a stalled download cannot hang everything
@@ -51,11 +55,18 @@ def folder(lang: str = DEFAULT):
     return config.MODELS_DIR / MODELS[lang][1]
 
 
+def kind(lang: str = DEFAULT) -> str:
+    """How the model is loaded in transcribe.py: 'transducer' or 'ctc'."""
+    return MODELS[lang][6] if len(MODELS[lang]) > 6 else "transducer"
+
+
 def ready(lang: str = DEFAULT) -> bool:
-    """Is the whole model there: the word list and all three parts?"""
+    """Is the whole model there: the word list, and the parts its kind needs?"""
     d = folder(lang)
     if not (d / "tokens.txt").is_file():
         return False
+    if kind(lang) == "ctc":
+        return any(d.glob("model*.onnx"))
     return all(any(d.glob(f"{part}*.onnx")) for part in ("encoder", "decoder", "joiner"))
 
 

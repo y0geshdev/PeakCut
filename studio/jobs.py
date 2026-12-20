@@ -170,7 +170,7 @@ DEFAULTS = {"max_clips": 6, "min_len": 15, "max_len": 60, "style": "bounce", "la
             "logo": None, "lang": "en"}   # lang: the language spoken
 
 
-LIMITS = {"max_clips": (1, 500), "min_len": (5, 120), "max_len": (10, 180), "quality": (360, 1080)}
+LIMITS = {"max_clips": (1, 500), "min_len": (5, 300), "max_len": (10, 1200), "quality": (360, 1080)}
 
 
 def clean_options(options) -> dict:

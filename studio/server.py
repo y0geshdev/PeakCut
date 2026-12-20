@@ -1769,6 +1769,43 @@ def add_posts(body: dict = Body(...)):
     return {"queued": len(made)}
 
 
+def _gap_and_accounts(body: dict):
+    try:
+        gap = int(body.get("gap_min"))
+    except (TypeError, ValueError):
+        raise HTTPException(400, "Minutes between posts must be a whole number above 0.")
+    if gap < 1:
+        raise HTTPException(400, "Minutes between posts must be a whole number above 0.")
+    accs = [str(a) for a in body.get("accounts", [])][:20]
+    if not accs:
+        raise HTTPException(400, "Pick at least one account.")
+    return gap, accs
+
+
+@app.post("/api/jobs/{jid}/schedule-preview")
+def schedule_preview(jid: str, body: dict = Body(...)):
+    """Answers what the schedule-all button would do — when each finished clip would go out per account, or
+    skipped because it already went there — so the dialog shows the truth instead of a stale copy of the queue."""
+    job = _job_or_404(jid)
+    gap, accs = _gap_and_accounts(body)
+    return posting.preview_video(job, accs, gap)
+
+
+@app.post("/api/jobs/{jid}/schedule-all")
+def schedule_all(jid: str, body: dict = Body(...)):
+    """Queue every finished clip of a video to go out gap_min minutes apart, instead of adding them one by one."""
+    job = _job_or_404(jid)
+    gap, accs = _gap_and_accounts(body)
+    try:
+        made = posting.enqueue_video(job, accs, gap)
+    except jobs.Stopped as error:
+        raise HTTPException(409, str(error))
+    if not made:
+        raise HTTPException(400, "Nothing was queued. Either no clip has finished yet, or every finished clip has "
+                                 "already gone to those accounts.")
+    return {"queued": len(made)}
+
+
 @app.post("/api/posts/{pid}/{action}")
 def post_action(pid: str, action: str):
     try:

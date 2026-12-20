@@ -143,6 +143,14 @@ ASR_MODEL_AR_URL = env("PEAKCUT_ASR_MODEL_AR_URL") or (
     f"3ae1fba562d68ce5299ea32659e5973cf464e034/{ASR_MODEL_AR}.tar.bz2")
 ASR_MODEL_AR_SHA256 = (env("PEAKCUT_ASR_MODEL_AR_SHA256")
                        or "033ac7d886b3a4f04f66f3b8959456d7f4aa28ad4dae9da96a9cc716448efff9").strip().lower()
+# Hindi: Meta's Omnilingual ASR, one model covering 1600 languages (Hindi among them), downloaded only when asked for.
+# Like the Arabic one, the address names one fixed release and the file's fingerprint (SHA-256) is checked before it
+# is unpacked. A mirror set with PEAKCUT_ASR_MODEL_HI_URL must hold the very same file.
+ASR_MODEL_HI = env("PEAKCUT_ASR_MODEL_HI", "sherpa-onnx-omnilingual-asr-1600-languages-300M-ctc-v2-int8-2026-02-05")
+ASR_MODEL_HI_URL = env("PEAKCUT_ASR_MODEL_HI_URL") or (
+    "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/" f"{ASR_MODEL_HI}.tar.bz2")
+ASR_MODEL_HI_SHA256 = (env("PEAKCUT_ASR_MODEL_HI_SHA256")
+                       or "951b32409aade32bd525310bb39e9666773ba3fc611a39e817f620936d76c631").strip().lower()
 DATABASE_URL = env("DATABASE_URL") or f"sqlite:///{(DATA_DIR / 'peakcut.db').as_posix()}"
 # Commercials and "be right back" screens are stitched into streams. A clip taken from one is worthless, so those
 # seconds can be found and left out. It is off by default: it reads the whole video once, which is not free, and

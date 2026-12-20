@@ -81,7 +81,7 @@ def install_fonts():
 LAYOUTS = {"blur": "Full frame + blurred fill", "zoom": "Zoomed in + blurred fill", "crop": "Fill the screen (centre crop)",
            "left": "Fill the screen, keep the left side", "right": "Fill the screen, keep the right side",
            "fit": "Full frame on black", "split": "Split screen: left half on top, right half below (two people)",
-           "gameplay": "Gameplay fills the screen, facecam in the corner"}
+           "gameplay": "Gameplay fills the screen, facecam in the corner", "original": "Original aspect ratio (no reframing)"}
 _FILLS = ("crop", "left", "right", "gameplay")      # layouts where the picture covers the whole frame
 
 
@@ -113,8 +113,8 @@ def _groups(words, per):
 
 
 def geometry(src_w, src_h, layout):
-    """Where the video sits in the 1080x1920 frame, and where hook and captions go."""
-    if src_h >= src_w and layout != "crop":
+    """Where the video sits in the frame, and where hook and captions go."""
+    if src_h >= src_w and layout not in ("crop", "original"):
         layout = "crop"  # already vertical or square: nothing to gain from a blurred fill
     if layout not in LAYOUTS:
         layout = "blur"
@@ -122,6 +122,8 @@ def geometry(src_w, src_h, layout):
         fg_h = min(H, int(round(W * src_h / src_w / 2)) * 2)
     elif layout == "zoom":
         fg_h = 1000
+    elif layout == "original":
+        fg_h = min(H, int(round(W * src_h / src_w / 2)) * 2)
     else:
         fg_h = H
     top = (H - fg_h) // 2
@@ -129,6 +131,8 @@ def geometry(src_w, src_h, layout):
         return layout, fg_h, 300, 1380
     if layout == "split":
         return layout, fg_h, 230, H // 2        # captions sit on the line between the two people
+    if layout == "original":
+        return layout, fg_h, max(40, fg_h // 6), int(fg_h * 0.88)
     return layout, fg_h, max(230, top - 190), min(1640, top + fg_h + 180)
 
 
@@ -163,14 +167,14 @@ def _hook_events(hook, dur, y):
     return ev
 
 
-def build_ass(words, start, end, hook, style_name, highlight, hook_y, cap_y) -> str:
+def build_ass(words, start, end, hook, style_name, highlight, hook_y, cap_y, out_h=H) -> str:
     st = STYLES.get(style_name, STYLES["bounce"])
     words = [dict(w, s=w["s"] - CAPTION_LEAD, e=w["e"] - CAPTION_LEAD) for w in words]
     strong = {_key(h) for h in highlight if _key(h)}
     head = f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: {W}
-PlayResY: {H}
+PlayResY: {out_h}
 WrapStyle: 2
 ScaledBorderAndShadow: yes
 
@@ -259,6 +263,8 @@ def _filter(layout, fg_h, facecam=None):
         return fill + ":in_w-out_w:0,setsar=1[v0];"
     if layout == "fit":
         return f"[0:v]fps={config.OUT_FPS},scale={W}:{fg_h},pad={W}:{H}:0:(oh-ih)/2:black,setsar=1[v0];"
+    if layout == "original":
+        return f"[0:v]fps={config.OUT_FPS},scale={W}:{fg_h},setsar=1[v0];"
     if layout == "split":
         half = f"scale={W}:{H // 2}:force_original_aspect_ratio=increase,crop={W}:{H // 2}"
         return (f"[0:v]fps={config.OUT_FPS},split=2[l][r];[l]crop=iw/2:ih:0:0,{half}[t];"
@@ -292,8 +298,9 @@ def render_clip(src: Path, out_dir: Path, name: str, clip: dict, words: list, sr
     if layout == "gameplay" and not (face and len(face) == 4):
         layout = "crop"     # no webcam found: the game fills the screen, which is still the right shape
     hook_y = _hook_y(layout, hook_y, face)
+    ass_out_h = fg_h if layout == "original" else H
     ass = build_ass(words if clip.get("captions", True) else [], start, end, clip.get("hook", ""), clip.get("style", "bounce"),
-                    clip.get("highlight_words", []), hook_y, cap_y)
+                    clip.get("highlight_words", []), hook_y, cap_y, out_h=ass_out_h)
     # The clip is made in a short work folder and moved into place afterwards. The caption step of ffmpeg cannot
     # open files whose full path is longer than 260 characters on Windows, which a data folder deep inside other
     # folders easily reaches. Inside the work folder every name is short and relative (a drive colon would also

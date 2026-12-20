@@ -395,6 +395,8 @@ img.av{object-fit:cover}
 .lay-prev.left .ph i{background:linear-gradient(90deg,#FFB27A,#FF8B33 45%,#5E3A2A)}
 .lay-prev.right .ph i{background:linear-gradient(270deg,#FFB27A,#FF8B33 45%,#5E3A2A)}
 .lay-prev.fit .ph{background:#000}.lay-prev.fit .ph::before{display:none}
+.lay-prev.original .ph{background:#1a1a1a}.lay-prev.original .ph::before{display:none}
+.lay-prev.original .ph i{background:#888;height:100%;top:0;left:0;right:0;transform:none;border-radius:4px}
 .lay-prev.split .ph i{top:0;height:23px;transform:none}
 .lay-prev.split .ph::before{inset:25px 0 0 0;filter:none;opacity:1;background:linear-gradient(135deg,#FFB27A,#FF8B33)}
 .seg{display:flex;gap:4px;background:#fff;border-radius:10px;padding:4px}
@@ -1012,6 +1014,64 @@ function openRepro(j) {
     d.showModal();
   });
 }
+/* Schedule every finished clip of a video to go out gap minutes apart. Resolves with
+   {accounts: [...], gap_min: n}, or null when cancelled. The preview comes from the server, so it always
+   matches what queueing would really do, even right after clips went out. */
+function openScheduleAll(j) {
+  return new Promise(res => {
+    const d = $("#formdlg");
+    const cr = creator();
+    const done = j.clips.filter(c => c.status === "done");
+    let lastReq = 0;
+    d.innerHTML = `<div class="dlg" style="width:480px">
+      <h2>Schedule all clips</h2>
+      <p class="help">${done.length} finished clip${done.length === 1 ? "" : "s"} of "${esc(j.title || j.source?.name || "this video")}" go to the post queue, spaced apart. Clips that have already gone to an account are skipped.</p>
+      ${S.accounts.map(a => `<label class="ck"><input type="checkbox" data-sacc value="${esc(a.id)}" ${cr?.accounts?.includes(a.id) ? "checked" : ""}>${esc(a.label)} · ${esc(a.name)}</label>`).join("")}
+      <label class="f"><span>Minutes between posts</span><input type="number" id="sc-gap" value="${cr?.post_gap_min ?? 45}" min="1" step="1">
+        <small class="sub" style="font-weight:400">Any whole number above 0. Posts go out this far apart, starting from now.</small></label>
+      <h3>When they would go out</h3>
+      <div class="scroll"><table id="sc-prev"><tr><td>Asking…</td></tr></table></div>
+      <div class="dlg-foot"><button class="btn" type="button" id="sc-no">Cancel</button><button class="btn primary" type="button" id="sc-yes"></button></div>
+    </div>`;
+    const gapEl = d.querySelector("#sc-gap"), yes = d.querySelector("#sc-yes"), prev = d.querySelector("#sc-prev");
+    const accsOf = () => [...d.querySelectorAll("[data-sacc]:checked")].map(i => i.value);
+    const gapOf = () => Math.max(1, parseInt(gapEl.value, 10) || 1);
+    async function refresh() {
+      const req = ++lastReq, accs = accsOf(), gapMin = gapOf();
+      yes.disabled = true;
+      if (!accs.length) {
+        prev.innerHTML = `<tr><td>Pick an account to see when the clips would go out.</td></tr>`;
+        yes.textContent = "Nothing to queue"; return;
+      }
+      let plan;
+      try { plan = await send(`/api/jobs/${j.id}/schedule-preview`, {accounts: accs, gap_min: gapMin}); }
+      catch (err) {
+        if (req !== lastReq) return;
+        prev.innerHTML = `<tr><td>${esc(err.message)}</td></tr>`; yes.textContent = "Nothing to queue"; return;
+      }
+      if (req !== lastReq) return;   // a newer answer is already on its way
+      prev.innerHTML = `<tr><th>Clip</th>${accs.map(aid => `<th>${esc(S.accounts.find(a => a.id === aid)?.label || aid)}</th>`).join("")}</tr>`
+        + done.map(c => `<tr><td>${esc(c.title || c.hook || "Clip")}</td>${accs.map(aid => {
+            const row = (plan[aid] || []).find(r => r.clip === c.id);
+            return `<td class="t">${!row ? "—" : row.skipped ? `<span class="pill">skipped</span>` : clock(row.due_at)}</td>`;
+          }).join("")}</tr>`).join("");
+      const n = Object.values(plan).reduce((s2, rows) => s2 + rows.filter(r => !r.skipped).length, 0);
+      yes.textContent = n ? `Add ${n} post${n === 1 ? "" : "s"} to the queue` : "Nothing to queue";
+      yes.disabled = !n;
+    }
+    gapEl.oninput = refresh;
+    d.querySelectorAll("[data-sacc]").forEach(i => i.addEventListener("change", refresh));
+    d.onclick = e => { if (e.target === d) d.close(); };
+    d.onclose = () => res(null);
+    d.querySelector("#sc-no").onclick = () => d.close();
+    yes.onclick = () => {
+      const accounts = accsOf();
+      if (!accounts.length) return;
+      res({accounts, gap_min: gapOf()}); d.close();
+    };
+    refresh(); d.showModal();
+  });
+}
 
 /* ============================================================ guided tour */
 function startTour() {
@@ -1456,8 +1516,8 @@ function drawAdd(variant) {
       ${langSeg(c?.lang || "en")}
       <div class="ob wide"><div class="ot">Clips</div><div class="nsteps">
         ${stepper("o_max", "How many", c?.max_clips ?? 6, 1, 500, 1, "")}
-        ${stepper("o_min", "Shortest", c?.min_len ?? 15, 5, 120, 5, "s")}
-        ${stepper("o_maxlen", "Longest", c?.max_len ?? 60, 10, 180, 5, "s")}
+        ${stepper("o_min", "Shortest", c?.min_len ?? 15, 5, 300, 5, "s")}
+        ${stepper("o_maxlen", "Longest", c?.max_len ?? 60, 10, 1200, 5, "s")}
       </div></div>
       <div class="ob wide"><label class="f"><span class="ot" style="margin:0">Big text on every clip <span style="font-weight:400">(optional)</span></span>
         <input id="o_hook" maxlength="60" autocomplete="off" value="${esc(c?.hook_text || "")}" placeholder="Left empty, the AI writes a different one for each clip" aria-label="Big text on every clip"></label></div>
@@ -1476,7 +1536,7 @@ function drawAdd(variant) {
     </div></div></form>`;
   drawAtt();
 }
-const LAYOUT_SHORT = {blur:"Blurred fill", zoom:"Zoomed in", crop:"Fill screen", left:"Keep left", right:"Keep right", fit:"Black bars", split:"Split screen", gameplay:"Gameplay + facecam"};
+const LAYOUT_SHORT = {blur:"Blurred fill", zoom:"Zoomed in", crop:"Fill screen", left:"Keep left", right:"Keep right", fit:"Black bars", split:"Split screen", gameplay:"Gameplay + facecam", original:"Original"};
 /* The language spoken in the video picks which speech model writes the transcript. Languages other than English
    need their model downloaded once (Settings → Speech models). */
 const LANG_NATIVE = {ar:"العربية"};
@@ -1868,6 +1928,7 @@ function jobHtml(j) {
   return `<div class="job-head"><div class="jt" data-act="togglejob" data-j="${j.id}" role="button" tabindex="0" aria-expanded="${open}" aria-label="Show or hide the clips of this video"><span class="jthumb">${pic}${j.duration ? `<span class="du">${fmt(j.duration)}</span>` : ""}</span><div style="min-width:0"><h3>${esc(j.title || j.source.name)}</h3><p class="sub">${meta}</p></div></div>
       <div class="row" style="flex-wrap:nowrap;gap:4px"><button class="btn sm icon ghost jchev" data-act="togglejob" data-j="${j.id}" title="${open ? "Hide clips" : "Show clips"}" aria-expanded="${open}" aria-label="${open ? "Hide clips of this video" : "Show clips of this video"}">${open ? "▴" : "▾"}</button>${busy ? (j.kind === "video" && (j.status !== "stopping" || j.error) ? `<button class="btn sm danger" data-act="stopjob" data-j="${j.id}">${j.status === "stopping" ? "Retry stop" : "Stop"}</button>` : "") : `
         ${j.clips.some(c => c.status === "done") ? `<button class="btn sm icon ghost" data-act="dlall" data-j="${j.id}" title="Download all clips of this video" aria-label="Download all clips of this video">${ic("down")}</button>` : ""}
+        ${j.clips.some(c => c.status === "done") ? `<button class="btn sm icon ghost" data-act="schedall" data-j="${j.id}" title="Schedule every finished clip of this video to be posted, spaced apart" aria-label="Schedule every finished clip of this video to be posted, spaced apart">${ic("clock")}</button>` : ""}
         <button class="btn sm icon ghost" data-act="refailall" data-j="${j.id}" title="Re-process clips" aria-label="Re-process clips of this video">${ic("refresh")}</button>
         <button class="btn sm icon ghost" data-act="deljob" data-j="${j.id}" title="Delete" aria-label="Delete this video and its clips">${ic("trash")}</button>
         <label class="selck" title="Select this video and its clips"><input type="checkbox" data-sel="j:${j.id}" ${sel().has("j:" + j.id) ? "checked" : ""} aria-label="Select this video"></label>`}</div></div>
@@ -2624,6 +2685,15 @@ document.addEventListener("click", async e => {
       render(); toast("Clip deleted", "ok"); return tick();
     }
     if (a === "dlall") return zipDownload((jobOf(d.j)?.clips || []).filter(c => c.status === "done").map(c => d.j + "." + c.id));
+    if (a === "schedall") {
+      const j = jobOf(d.j); if (!j) return;
+      if (!S.accounts.length) return toast("No accounts connected yet. Connect one in Settings.", "bad");
+      const r = await openScheduleAll(j);
+      if (!r) return;
+      const out = await send(`/api/jobs/${d.j}/schedule-all`, r, "POST");
+      toast(`Added ${out.queued} post${out.queued === 1 ? "" : "s"} to the queue.`, "ok");
+      return tick();
+    }
     if (a === "seldl") return zipDownload(selClips());
     if (a === "selclear") { sel().clear(); return render(); }
     if (a === "selall") {

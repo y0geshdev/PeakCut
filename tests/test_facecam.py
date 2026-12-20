@@ -49,9 +49,12 @@ try:
     check("a webcam in the bottom-right is found too", (box or {}).get("corner"), "bottom-right")
     check("its position is right", abs((box or {}).get("x", 0) - 980) <= 1, True)
 
-    # ---- a video with no webcam in it: nothing that stays still, so nothing is found
+    # ---- a video with no webcam in it: nothing that stays still, so nothing is found.
+    # The noise is stronger than the background in the boxes above: weak noise gets flattened by the
+    # encoder into patches that look still, which the finder once took for a webcam.
     plain = os.path.join(work, "plain.mp4")
-    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", NOISE, "-frames:v", FRAMES,
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi",
+                    "-i", "nullsrc=s=1280x720:r=25,noise=alls=48:allf=t", "-frames:v", FRAMES,
                     "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", plain], check=True)
     check("a video with nothing still in it finds no webcam", (facecam.detect(plain) or {}).get("conf", "none"), "none")
 

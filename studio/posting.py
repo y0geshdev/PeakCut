@@ -52,9 +52,12 @@ def _mirror(p):
         jobs.save(job)
 
 
-def _next_slot(account_id, gap_min, cap):
-    """Earliest time that respects the gap between posts and the daily cap for this account."""
-    mine = [p for p in _mine() if p["account"] == account_id and p["status"] in OPEN + ("posted",)]
+def _next_slot(account_id, gap_min, cap, mine=None):
+    """Earliest time that respects the gap between posts and the daily cap for this account.
+    `mine` may be a pre-filtered list of this account's open and posted posts (the preview passes one it
+    grows as it walks the clips, so each answer matches what enqueue would produce)."""
+    if mine is None:
+        mine = [p for p in _mine() if p["account"] == account_id and p["status"] in OPEN + ("posted",)]
     t = max(time.time(), max((p.get("posted_at") or p["due_at"] for p in mine), default=0) + gap_min * 60)
     for _ in range(30):
         if sum(1 for p in mine if _day(p.get("posted_at") or p["due_at"]) == _day(t)) < cap:
@@ -65,7 +68,7 @@ def _next_slot(account_id, gap_min, cap):
 
 
 @jobs._job_work
-def enqueue(job, clip, account_ids, now=False) -> list:
+def enqueue(job, clip, account_ids, now=False, gap_min=None) -> list:
     c = creators.get(job["creator"]) or creators.DEFAULTS
     made = []
     with _lock:
@@ -77,7 +80,9 @@ def enqueue(job, clip, account_ids, now=False) -> list:
             if any(p["job"] == job["id"] and p["clip"] == clip["id"] and p["account"] == aid
                    and p["status"] in OPEN + ("posted",) for p in _mine()):
                 continue  # never post the same clip to the same account twice
-            due = time.time() if now else _next_slot(aid, c["post_gap_min"], c["daily_cap"])
+            # gap_min overrides the creator's own gap when the clips of a whole video are queued at once
+            gap = c["post_gap_min"] if gap_min is None else gap_min
+            due = time.time() if now else _next_slot(aid, gap, c["daily_cap"])
             p = {"id": secrets.token_hex(8), "user": ctx.uid(), "job": job["id"], "clip": clip["id"], "creator": job["creator"],
                  "account": aid, "account_name": acc["name"], "platform": acc["platform"], "status": "scheduled",
                  "due_at": due, "created": time.time(), "title": clip.get("title") or clip.get("hook") or "Clip",
@@ -88,6 +93,41 @@ def enqueue(job, clip, account_ids, now=False) -> list:
     for p in made:
         _mirror(p)
     return made
+
+
+def enqueue_video(job, account_ids, gap_min) -> list:
+    """Queue every finished clip of a video to go out `gap_min` minutes apart, in the order the clips are shown.
+    Clips that have already gone to an account are skipped by `enqueue` itself."""
+    made = []
+    for clip in job["clips"]:
+        if clip.get("status") != "done":
+            continue
+        made += enqueue(job, clip, account_ids, gap_min=gap_min)
+    return made
+
+
+def preview_video(job, account_ids, gap_min) -> dict:
+    """What the schedule-all button would do, without changing anything: for each account, when each finished
+    clip would go out — or that it is skipped because it already went to that account."""
+    c = creators.get(job["creator"]) or creators.DEFAULTS
+    done = [clip for clip in job["clips"] if clip.get("status") == "done"]
+    out = {}
+    for aid in account_ids:
+        acc = accounts.get(aid)
+        if not acc:
+            continue
+        mine = [p for p in _mine() if p["account"] == aid and p["status"] in OPEN + ("posted",)]
+        taken = {p["clip"] for p in mine if p["job"] == job["id"]}
+        rows = []
+        for clip in done:
+            if clip["id"] in taken:
+                rows.append({"clip": clip["id"], "skipped": True})
+                continue
+            due = _next_slot(aid, gap_min, c["daily_cap"], mine)
+            mine.append({"job": job["id"], "clip": clip["id"], "due_at": due, "posted_at": None})
+            rows.append({"clip": clip["id"], "due_at": due})
+        out[aid] = rows
+    return out
 
 
 def on_clip_ready(job, clip):

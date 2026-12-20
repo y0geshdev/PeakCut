@@ -1,6 +1,6 @@
-"""Speech models for other spoken languages (Arabic first): downloading one only when asked, removing it, choosing
-the language for a video or a creator, Arabic words, and the second machine never using the wrong language's model.
-Runs against the code directly, with its own empty data folder; nothing is downloaded."""
+"""Speech models for other spoken languages (Arabic and Hindi): downloading one only when asked, removing it,
+choosing the language for a video or a creator, Arabic and Hindi words, and the second machine never using the
+wrong language's model. Runs against the code directly, with its own empty data folder; nothing is downloaded."""
 import hashlib
 import io
 import os
@@ -39,11 +39,13 @@ assert str(config.MODELS_DIR).startswith(os.environ["PEAKCUT_DATA"]), "the test 
 downloads = []
 
 
-def archive(name):
-    """A tiny stand-in for the real archive: the right folder name, the four files."""
+def archive(name, kind="transducer"):
+    """A tiny stand-in for the real archive: the right folder name and the files that kind of model has."""
     src = Path(tempfile.mkdtemp(prefix="pc-tar-")) / name
     src.mkdir()
-    for n in ("tokens.txt", "encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx"):
+    parts = (("tokens.txt", "encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx")
+             if kind == "transducer" else ("tokens.txt", "model.int8.onnx"))
+    for n in parts:
         (src / n).write_bytes(b"model")
     out = io.BytesIO()
     with tarfile.open(fileobj=out, mode="w:bz2") as t:
@@ -51,7 +53,7 @@ def archive(name):
     return out.getvalue()
 
 
-ARCHIVES = {k: archive(m[1]) for k, m in fetch_model.MODELS.items()}
+ARCHIVES = {k: archive(m[1], fetch_model.kind(k)) for k, m in fetch_model.MODELS.items()}
 tampered = set()      # languages whose download is swapped for a different file
 
 
@@ -68,7 +70,10 @@ def fake_open(url, timeout=None):
 
 
 # ---- the list of models, and where Arabic comes from
-check("English and Arabic are known", sorted(fetch_model.MODELS), ["ar", "en"])
+check("English, Arabic and Hindi are known", sorted(fetch_model.MODELS), ["ar", "en", "hi"])
+check("Hindi is a CTC model, downloaded from a fixed release and fingerprint-checked",
+      (fetch_model.kind("hi"), fetch_model.MODELS["hi"][2], fetch_model.MODELS["hi"][5]),
+      lambda t: t[0] == "ctc" and t[1].endswith(".tar.bz2") and bool(re.fullmatch(r"[0-9a-f]{64}", t[2])))
 check("Arabic is downloaded from its own address, not English's", fetch_model.MODELS["ar"][2] != fetch_model.MODELS["en"][2], True)
 check("Arabic's address names one fixed version of the file, not the latest",
       fetch_model.MODELS["ar"][2], lambda u: "/resolve/main/" not in u and re.search(r"/resolve/[0-9a-f]{40}/", u))
@@ -81,6 +86,8 @@ check("a mirror set with PEAKCUT_ASR_MODEL_AR_URL is used, and still checked aga
 real_ar = fetch_model.MODELS["ar"]
 # From here on the stand-in archive is "the real file": its fingerprint is the one expected.
 fetch_model.MODELS["ar"] = real_ar[:5] + (hashlib.sha256(ARCHIVES["ar"]).hexdigest(),)
+real_hi = fetch_model.MODELS["hi"]
+fetch_model.MODELS["hi"] = real_hi[:5] + (hashlib.sha256(ARCHIVES["hi"]).hexdigest(),) + real_hi[6:]
 fetch_model.urllib.request.urlopen = fake_open
 check("each language has its own folder", fetch_model.folder("ar") != fetch_model.folder("en"), True)
 check("nothing is here to begin with", (fetch_model.status("en"), fetch_model.status("ar")), ("missing", "missing"))
@@ -101,8 +108,8 @@ check("...and so does loading the model for transcribing", ("Speech models" in s
 
 # ---- the routes: list, download, remove
 r = c.get("/api/speech").json()["models"]
-check("the page lists both languages with their size", [(m["lang"], m["state"], m["size_mb"] > 0) for m in r],
-      [("en", "missing", True), ("ar", "missing", True)])
+check("the page lists every language with its size", [(m["lang"], m["state"], m["size_mb"] > 0) for m in r],
+      [("en", "missing", True), ("ar", "missing", True), ("hi", "missing", True)])
 check("an unknown language is refused", c.post("/api/speech/xx", headers=ORIGIN).status_code, 400)
 check("another website cannot start a download", c.post("/api/speech/ar", headers={"Origin": "https://evil.example"}).status_code, 403)
 check("...and nothing was downloaded", downloads, [])
@@ -137,6 +144,25 @@ check("a model in use is not removed", (c.delete("/api/speech/ar", headers=ORIGI
 transcribe._pool("ar").made -= 1
 check("Arabic can be removed when nothing uses it", (c.delete("/api/speech/ar", headers=ORIGIN).status_code, fetch_model.folder("ar").exists()), (200, False))
 
+# ---- Hindi: a CTC model, one file, fingerprint-checked like the others
+tampered.add("hi")
+try:
+    fetch_model.ensure("hi")
+    said = ""
+except RuntimeError as e:
+    said = str(e)
+check("a Hindi download with the wrong fingerprint is refused", ("not the one it expects" in said, fetch_model.ready("hi")), (True, False))
+tampered.clear()
+downloads.clear()
+check("the owner can start the Hindi download", c.post("/api/speech/hi", headers=ORIGIN).status_code, 200)
+for _ in range(100):
+    if fetch_model.status("hi") == "ready":
+        break
+    time.sleep(0.05)
+check("Hindi arrives whole, in its own folder", (fetch_model.ready("hi"), sorted(p.name for p in fetch_model.folder("hi").iterdir())),
+      (True, ["model.int8.onnx", "tokens.txt"]))
+check("Hindi can be removed when nothing uses it", (c.delete("/api/speech/hi", headers=ORIGIN).status_code, fetch_model.folder("hi").exists()), (200, False))
+
 # ---- choosing the language
 check("a video can be marked as Arabic", jobs.clean_options({"lang": "ar"}), {"lang": "ar"})
 check("an unknown language becomes English", jobs.clean_options({"lang": "xx"}), {"lang": "en"})
@@ -164,9 +190,18 @@ check("Arabic pieces join into words, vowel marks and the stretching line remove
       [w["w"] for w in words], ["الكتاب", "جميل،", "ok"])
 check("live word matching works in Arabic letters", (live._plain("الكتابُ"), live._plain("Clip-That!")), ("الكتاب", "clipthat"))
 
+# ---- Hindi words: the CTC model gives the pieces and their times, and the pieces join the same way
+tokens = ["च", "ी", "र", " ", "ध", "ा", "व", "ो"]
+words = transcribe._words(tokens, [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7], 0, 32000)
+check("Hindi pieces join into words with the times the CTC model gives",
+      [w["w"] for w in words], ["चीर", "धावो"])
+
 from studio import roman  # noqa: E402
 check("Arabic without the AI is spelled in Roman letters the caption font can draw, hamza and commas too",
       roman.to_roman("قابلت نوران أنا، إن شاء الله؟"), lambda t: not roman.OTHER_SCRIPT.search(t) and "," in t and "?" in t)
+check("Hindi words are spelled in Roman letters the caption font can draw too",
+      roman.to_roman("नमस्ते दोस्तों, यह हिंदी वीडियो है।"),
+      lambda t: not roman.DEVANAGARI.search(t) and "namaste" in t and "," in t)
 
 # ---- the AI is told about English words in Arabic letters, only when the transcript is in Arabic letters
 arabic = "[1] " + "مرحبا بكم في الحلقة الجديدة سبسكرايب " * 3

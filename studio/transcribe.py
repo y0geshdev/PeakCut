@@ -1,6 +1,7 @@
 """Speech to text with word timestamps, through sherpa-onnx: Parakeet 0.6b for English, and one model per other
-spoken language (see MODELS in fetch_model.py). Each language has its own copies of its model; one that has not
-been used for a while is put away to free the memory (English stays).
+spoken language (see MODELS in fetch_model.py). Most are transducers; Hindi uses a CTC model, which is one file
+instead of three and gives the word times the same way. Each language has its own copies of its model; one that has
+not been used for a while is put away to free the memory (English stays).
 
 It runs in one of two places. On this machine's processors (the default), or, when PEAKCUT_ASR_URL is set, on a
 separate machine with a graphics card (studio/asr_worker.py), which does the same work many times faster. If that
@@ -88,6 +89,16 @@ def _model_files(d) -> dict:
     raise FileNotFoundError(f"No speech model files in {d}")
 
 
+def _ctc_files(d) -> str:
+    """The one file a CTC model lives in. Same rule as above: compact on processors, full precision on a card."""
+    kinds = ("fp16", "", "int8") if PROVIDER != "cpu" else ("int8", "", "fp16")
+    for k in kinds:
+        f = d / (f"model.{k}.onnx" if k else "model.onnx")
+        if f.is_file():
+            return str(f)
+    raise FileNotFoundError(f"No speech model file in {d}")
+
+
 _lib = {"mod": None}
 _lib_lock = threading.Lock()
 
@@ -169,6 +180,14 @@ def _new(lang: str = fetch_model.DEFAULT):
     # someone asks for them; here we only wait for a download already running.
     fetch_model.ensure(lang, start=lang == fetch_model.DEFAULT)
     d = fetch_model.folder(lang)
+    if fetch_model.kind(lang) == "ctc":
+        return sherpa_onnx.OfflineRecognizer.from_omnilingual_asr_ctc(
+            model=_ctc_files(d),
+            tokens=str(d / "tokens.txt"),
+            num_threads=THREADS,
+            decoding_method="greedy_search",
+            provider=PROVIDER,
+        )
     return sherpa_onnx.OfflineRecognizer.from_transducer(
         **_model_files(d),
         tokens=str(d / "tokens.txt"),
